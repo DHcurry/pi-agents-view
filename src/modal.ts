@@ -8,7 +8,7 @@ import {
 	type Component,
 	type Focusable,
 } from "@earendil-works/pi-tui";
-import { classifyRows, timeLabel } from "./session-classify.js";
+import { classifyRows } from "./session-classify.js";
 import { relativeTime } from "./session-summary.js";
 import type { ManagedSessionRow, SessionFilterMode, SessionGroup, TranscriptEntry } from "./types.js";
 
@@ -115,28 +115,20 @@ export class AgentsModalComponent implements Component, Focusable {
 					const marker = selected ? ">" : " ";
 					const icon = row.source === "current-pi" ? "◆" : row.source === "recent-file" ? "○" : row.status === "running" || row.isStreaming ? "●" : "○";
 					const statusSpan = statusSpanFor(row, this.options.theme);
-					const pinMark = row.pinned ? this.options.theme.fg("accent", "📌") : "  ";
+					const pinMark = row.pinned ? "📌" : " ";
 					const displayTitle = row.customName || row.title;
-					const modelTag = row.model ? ` ${this.options.theme.fg("dim", `[${row.model}]`)}` : "";
-					const timeTag = row.source !== "current-pi" ? ` ${this.options.theme.fg("dim", timeLabel(row))}` : "";
-					const msgTag = row.messageCount ? ` ${this.options.theme.fg("dim", `${row.messageCount} msgs`)}` : "";
+					const modelTag = row.model ? `[${row.model}]` : "";
+					const timeTag = row.source !== "current-pi" ? relativeTime(row.updatedAt) : "";
 
-					const line1 = `${marker} ${pinMark}${icon} ${displayTitle}${modelTag}${statusSpan}`;
-					const detail = row.activeTool
-						? `tool: ${row.activeTool}`
-						: (row.lastAnswer || row.assistantPreview || row.promptPreview || "").trim();
-					const line2 = detail ? this.indentLine(detail, innerWidth) : "";
-
+					const singleLine = `${marker} ${pinMark}${icon} ${displayTitle}${modelTag ? " " + modelTag : ""}${statusSpan}${timeTag ? " " + timeTag : ""}`;
 					if (selected) {
-						lines.push(this.line(this.options.theme.fg("accent", line1), innerWidth));
-						if (line2) lines.push(this.line(this.options.theme.fg("accent", line2), innerWidth));
+						lines.push(this.line(this.options.theme.fg("accent", singleLine), innerWidth));
+						const detail = row.activeTool
+							? `tool: ${row.activeTool}`
+							: (row.lastAnswer || row.assistantPreview || row.promptPreview || "").trim();
+						if (detail) lines.push(this.line(this.indentLine(this.options.theme.fg("accent", detail), innerWidth), innerWidth));
 					} else {
-						lines.push(this.line(line1, innerWidth));
-						if (line2) lines.push(this.line(line2, innerWidth));
-					}
-
-					if (globalIdx === flattened.length - 1 && groupVisibleEnd === groupEndIdx) {
-						// nothing
+						lines.push(this.line(singleLine, innerWidth));
 					}
 				}
 
@@ -152,8 +144,10 @@ export class AgentsModalComponent implements Component, Focusable {
 			}
 		}
 
-		lines.push(`├${"─".repeat(innerWidth + 2)}┤`);
-		for (const promptLine of wrappedPromptLines) lines.push(this.line(promptLine, innerWidth));
+		if (this.prompt) {
+			lines.push(`├${"─".repeat(innerWidth + 2)}┤`);
+			for (const promptLine of wrappedPromptLines) lines.push(this.line(promptLine, innerWidth));
+		}
 		lines.push(this.line(this.options.theme.fg("dim", "Tab 分类 · r 重命名 · p 置顶 · ↑↓ 选择 · Enter 创建/打开 · → 详情 · Esc 关闭"), innerWidth));
 		lines.push(`└${"─".repeat(innerWidth + 2)}┘`);
 		return lines.map((line) => this.opaqueLine(line, width));
@@ -469,9 +463,13 @@ export class AgentsModalComponent implements Component, Focusable {
 			};
 		}
 
-		const minimumListLines = 1;
-		const promptLines = Math.max(1, Math.min(wrappedPromptLineCount, maxHeight - 6 - minimumListLines));
-		const listLines = Math.max(minimumListLines, Math.min(configuredRows, maxHeight - 6 - promptLines));
+		// 8 overhead: top border + header + filter + sep + bottom-sep + prompt + help + bottom
+		// 1 extra for selected row's detail line
+		const overhead = 9;
+		const promptLines = this.prompt
+			? Math.max(1, Math.min(wrappedPromptLineCount, maxHeight - overhead))
+			: 0;
+		const listLines = Math.max(1, Math.min(configuredRows, maxHeight - overhead - promptLines));
 		return { listLines, promptLines };
 	}
 

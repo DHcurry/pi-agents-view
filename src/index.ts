@@ -120,7 +120,7 @@ async function openAgentsView(
 				restoreMainRender();
 				done();
 			};
-			const maxHeightLines = () => Math.max(8, Math.floor(tui.terminal.rows * 0.9));
+			const maxHeightLines = () => Math.max(8, Math.floor(tui.terminal.rows * 0.75));
 			const modal = new AgentsModalComponent({
 				theme,
 				getRows: () => registry.getRows(),
