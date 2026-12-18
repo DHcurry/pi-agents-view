@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { AgentsModalComponent } from "./modal.js";
 import { AgentsSessionRegistry } from "./registry.js";
+import type { SessionStatsReport } from "./session-stats.js";
 import type { ManagedSessionRow } from "./types.js";
 
 const AGENTS_VIEW_STATUS_ID = "agents-view";
@@ -121,6 +122,8 @@ async function openAgentsView(
 				done();
 			};
 			const maxHeightLines = () => Math.max(8, Math.floor(tui.terminal.rows * 0.75));
+			let statsReport: SessionStatsReport | undefined;
+			void registry.buildStatsReport().then((r) => { statsReport = r; requestRender(); });
 			const modal = new AgentsModalComponent({
 				theme,
 				getRows: () => registry.getRows(),
@@ -149,6 +152,7 @@ async function openAgentsView(
 				onPin: (rowId, pinned) => {
 					registry.pinSession(rowId, pinned);
 				},
+				getStatsReport: () => statsReport,
 				onClose: () => {
 					close();
 					registry.flushMeta();

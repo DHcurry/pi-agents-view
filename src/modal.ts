@@ -10,6 +10,8 @@ import {
 } from "@earendil-works/pi-tui";
 import { classifyRows } from "./session-classify.js";
 import { relativeTime } from "./session-summary.js";
+import type { SessionStatsReport } from "./session-stats.js";
+import { formatBytes } from "./session-stats.js";
 import type { ManagedSessionRow, SessionFilterMode, SessionGroup, TranscriptEntry } from "./types.js";
 
 type AgentsModalBg = "customMessageBg" | "selectedBg";
@@ -30,17 +32,20 @@ interface AgentsModalOptions {
 	onInvalidate?: () => void;
 	onRename?: (rowId: string, name: string) => void;
 	onPin?: (rowId: string, pinned: boolean) => void;
+	onDelete?: (rowId: string) => void;
+	getStatsReport?: () => SessionStatsReport | undefined;
 	maxVisibleRows?: number | (() => number);
 	maxPromptLines?: number | (() => number);
 	maxHeightLines?: number | (() => number);
 }
 
-const FILTER_MODES: SessionFilterMode[] = ["runtime", "model", "time", "pin"];
+const FILTER_MODES: SessionFilterMode[] = ["runtime", "model", "time", "pin", "stats"];
 const FILTER_LABELS: Record<SessionFilterMode, string> = {
 	runtime: "Runtime",
 	model: "Model",
 	time: "Time",
 	pin: "Pinned",
+	stats: "Stats",
 };
 
 export class AgentsModalComponent implements Component, Focusable {
@@ -66,6 +71,8 @@ export class AgentsModalComponent implements Component, Focusable {
 		if (this.mode === "detail") return this.renderDetail(innerWidth);
 
 		if (this.renamingRowId) return this.renderRename(innerWidth);
+
+		if (this.filterMode === "stats") return this.renderStats(innerWidth);
 
 		const wrappedPromptLines = this.promptInputLines(innerWidth, this.maxPromptLines());
 		const groups = classifyRows(rows, this.filterMode);
@@ -198,6 +205,57 @@ export class AgentsModalComponent implements Component, Focusable {
 		lines.push(`├${"─".repeat(innerWidth + 2)}┤`);
 		lines.push(this.line(this.options.theme.fg("dim", "Enter save · Esc cancel · clear to unpin name"), innerWidth));
 		lines.push(`└${"─".repeat(innerWidth + 2)}┘`);
+		return lines.map((line) => this.opaqueLine(line, innerWidth + 4));
+	}
+
+	private renderStats(innerWidth: number): string[] {
+		const report = this.options.getStatsReport?.();
+		if (!report) {
+			const lines = [
+				`┌ ${this.options.theme.fg("accent", "Session Stats")} ${"─".repeat(Math.max(0, innerWidth - 16))}┐`,
+				this.line(this.options.theme.fg("dim", "Scanning sessions..."), innerWidth),
+				`└${"—".repeat(innerWidth + 2)}┘`,
+			];
+			return lines.map((line) => this.opaqueLine(line, innerWidth + 4));
+		}
+
+		const lines: string[] = [];
+		lines.push(`┌ ${this.options.theme.fg("accent", "Session Stats")} ${"─".repeat(Math.max(0, innerWidth - 16))}┐`);
+		lines.push(this.line(`${this.options.theme.fg("accent", report.totalSessions.toString())} sessions · ${formatBytes(report.totalBytes)} · ${report.totalMessages} msgs`, innerWidth));
+		lines.push(`├${"—".repeat(innerWidth + 2)}┤`);
+
+		// By Model
+		lines.push(this.line(this.options.theme.fg("dim", "By Model"), innerWidth));
+		for (const m of report.byModel.slice(0, 5)) {
+			lines.push(this.line(`  ${m.label}: ${m.count} sessions · ${formatBytes(m.bytes)} · ${m.messages} msgs`, innerWidth));
+		}
+		lines.push(this.line("", innerWidth));
+
+		// By Date
+		lines.push(this.line(this.options.theme.fg("dim", "By Date"), innerWidth));
+		for (const d of report.byDate) {
+			lines.push(this.line(`  ${d.label}: ${d.count} sessions · ${formatBytes(d.bytes)}`, innerWidth));
+		}
+		lines.push(this.line("", innerWidth));
+
+		// By Size
+		lines.push(this.line(this.options.theme.fg("dim", "By Size"), innerWidth));
+		for (const s of report.bySize) {
+			lines.push(this.line(`  ${s.label}: ${s.count} sessions · ${formatBytes(s.bytes)}`, innerWidth));
+		}
+		lines.push(this.line("", innerWidth));
+
+		// Top 10 largest
+		lines.push(this.line(this.options.theme.fg("dim", "Top 10 largest sessions"), innerWidth));
+		for (const o of report.outliers.slice(0, 10)) {
+			const date = o.createdAt ? new Date(o.createdAt).toLocaleDateString() : "?";
+			const title = truncateToWidth(o.title || o.id, Math.max(1, innerWidth - 30), "…", true);
+			lines.push(this.line(`  ${formatBytes(o.fileBytes).padEnd(10)} ${title} ${this.options.theme.fg("dim", date)}`, innerWidth));
+		}
+
+		lines.push(`├${"—".repeat(innerWidth + 2)}┤`);
+		lines.push(this.line(this.options.theme.fg("dim", "Tab switch · Esc close"), innerWidth));
+		lines.push(`└${"—".repeat(innerWidth + 2)}┘`);
 		return lines.map((line) => this.opaqueLine(line, innerWidth + 4));
 	}
 

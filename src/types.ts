@@ -32,7 +32,7 @@ export interface SessionQA {
 }
 
 /** 过滤/分类维度 */
-export type SessionFilterMode = "runtime" | "model" | "time" | "pin";
+export type SessionFilterMode = "runtime" | "model" | "time" | "pin" | "stats";
 
 export interface SessionMetaEntry {
 	customName?: string;

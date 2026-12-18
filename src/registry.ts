@@ -15,6 +15,7 @@ import { applySessionEvent } from "./reducers.js";
 import { summarizeSessionFile } from "./session-summary.js";
 import { SessionMetaStore } from "./session-meta.js";
 import { appendErrorTranscript, initializePromptTranscript } from "./transcript.js";
+import { buildReport, scanAllSessions, type SessionStat, type SessionStatsReport } from "./session-stats.js";
 import type { ManagedSessionRow, RegistryListener, SessionRowStatus } from "./types.js";
 
 interface RegistryOptions {
@@ -231,6 +232,17 @@ export class AgentsSessionRegistry {
 	/** flush 元数据到磁盘。 */
 	flushMeta(): void {
 		this.metaStore.flush();
+	}
+
+	/** 扫描所有 session 文件，返回统计信息。 */
+	async scanAllSessionStats(): Promise<SessionStat[]> {
+		return scanAllSessions();
+	}
+
+	/** 构建聚合统计报告。 */
+	async buildStatsReport(): Promise<SessionStatsReport> {
+		const stats = await this.scanAllSessionStats();
+		return buildReport(stats);
 	}
 
 	private notify(): void {
