@@ -152,7 +152,16 @@ async function openAgentsView(
 				onPin: (rowId, pinned) => {
 					registry.pinSession(rowId, pinned);
 				},
+				onDelete: (rowId) => {
+					const ok = registry.deleteSession(rowId);
+					ctx.ui.notify(ok ? "Session deleted (backup saved)" : "Failed to delete session", ok ? "info" : "warning");
+					// 刷新统计报告
+					void registry.buildStatsReport().then((r) => { statsReport = r; requestRender(); });
+				},
 				getStatsReport: () => statsReport,
+				onRefreshStats: () => {
+					void registry.buildStatsReport().then((r) => { statsReport = r; requestRender(); });
+				},
 				onClose: () => {
 					close();
 					registry.flushMeta();

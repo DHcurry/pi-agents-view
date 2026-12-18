@@ -34,6 +34,7 @@ interface AgentsModalOptions {
 	onPin?: (rowId: string, pinned: boolean) => void;
 	onDelete?: (rowId: string) => void;
 	getStatsReport?: () => SessionStatsReport | undefined;
+	onRefreshStats?: () => void;
 	maxVisibleRows?: number | (() => number);
 	maxPromptLines?: number | (() => number);
 	maxHeightLines?: number | (() => number);
@@ -61,6 +62,8 @@ export class AgentsModalComponent implements Component, Focusable {
 	private filterMode: SessionFilterMode = "runtime";
 	private renameInput = "";
 	private renamingRowId: string | undefined;
+	private statsSelectedIndex = 0;
+	private statsConfirmDelete = false;
 
 	constructor(private readonly options: AgentsModalOptions) {}
 
@@ -211,12 +214,30 @@ export class AgentsModalComponent implements Component, Focusable {
 	private renderStats(innerWidth: number): string[] {
 		const report = this.options.getStatsReport?.();
 		if (!report) {
-			const lines = [
+			const loading = [
 				`┌ ${this.options.theme.fg("accent", "Session Stats")} ${"─".repeat(Math.max(0, innerWidth - 16))}┐`,
 				this.line(this.options.theme.fg("dim", "Scanning sessions..."), innerWidth),
 				`└${"—".repeat(innerWidth + 2)}┘`,
 			];
-			return lines.map((line) => this.opaqueLine(line, innerWidth + 4));
+			return loading.map((line) => this.opaqueLine(line, innerWidth + 4));
+		}
+
+		const selectedCount = Math.min(10, report.outliers.length);
+		this.statsSelectedIndex = Math.min(this.statsSelectedIndex, Math.max(0, selectedCount - 1));
+
+		if (this.statsConfirmDelete && this.statsSelectedIndex < report.outliers.length) {
+			const target = report.outliers[this.statsSelectedIndex];
+			const confirmLines = [
+				`┌ ${this.options.theme.fg("error", "Delete session?")} ${"─".repeat(Math.max(0, innerWidth - 24))}┐`,
+				this.line(truncateToWidth(target.title || target.id, innerWidth, "", true), innerWidth),
+				this.line(`  ${formatBytes(target.fileBytes)} · ${target.model} · ${target.createdAt ? new Date(target.createdAt).toLocaleDateString() : "?"}`, innerWidth),
+				this.line("", innerWidth),
+				this.line(this.options.theme.fg("dim", "Backup will be saved to sessions-backup/ before deletion."), innerWidth),
+				this.line("", innerWidth),
+				this.line(this.options.theme.fg("accent", "y delete · n cancel"), innerWidth),
+				`└${"—".repeat(innerWidth + 2)}┘`,
+			];
+			return confirmLines.map((line) => this.opaqueLine(line, innerWidth + 4));
 		}
 
 		const lines: string[] = [];
@@ -224,42 +245,78 @@ export class AgentsModalComponent implements Component, Focusable {
 		lines.push(this.line(`${this.options.theme.fg("accent", report.totalSessions.toString())} sessions · ${formatBytes(report.totalBytes)} · ${report.totalMessages} msgs`, innerWidth));
 		lines.push(`├${"—".repeat(innerWidth + 2)}┤`);
 
-		// By Model
 		lines.push(this.line(this.options.theme.fg("dim", "By Model"), innerWidth));
 		for (const m of report.byModel.slice(0, 5)) {
 			lines.push(this.line(`  ${m.label}: ${m.count} sessions · ${formatBytes(m.bytes)} · ${m.messages} msgs`, innerWidth));
 		}
 		lines.push(this.line("", innerWidth));
 
-		// By Date
 		lines.push(this.line(this.options.theme.fg("dim", "By Date"), innerWidth));
 		for (const d of report.byDate) {
 			lines.push(this.line(`  ${d.label}: ${d.count} sessions · ${formatBytes(d.bytes)}`, innerWidth));
 		}
 		lines.push(this.line("", innerWidth));
 
-		// By Size
 		lines.push(this.line(this.options.theme.fg("dim", "By Size"), innerWidth));
 		for (const s of report.bySize) {
 			lines.push(this.line(`  ${s.label}: ${s.count} sessions · ${formatBytes(s.bytes)}`, innerWidth));
 		}
 		lines.push(this.line("", innerWidth));
 
-		// Top 10 largest
-		lines.push(this.line(this.options.theme.fg("dim", "Top 10 largest sessions"), innerWidth));
-		for (const o of report.outliers.slice(0, 10)) {
+		const outliers = report.outliers.slice(0, 10);
+		lines.push(this.line(this.options.theme.fg("dim", "Top 10 largest sessions (↑↓ select · d delete · r refresh)"), innerWidth));
+		for (let i = 0; i < outliers.length; i++) {
+			const o = outliers[i];
 			const date = o.createdAt ? new Date(o.createdAt).toLocaleDateString() : "?";
-			const title = truncateToWidth(o.title || o.id, Math.max(1, innerWidth - 30), "…", true);
-			lines.push(this.line(`  ${formatBytes(o.fileBytes).padEnd(10)} ${title} ${this.options.theme.fg("dim", date)}`, innerWidth));
+			const title = truncateToWidth(o.title || o.id, Math.max(1, innerWidth - 32), "…", true);
+			const selected = i === this.statsSelectedIndex;
+			const marker = selected ? ">" : " ";
+			const line = `${marker} ${formatBytes(o.fileBytes).padEnd(10)} ${title} ${this.options.theme.fg("dim", date)}`;
+			lines.push(this.line(selected ? this.options.theme.fg("accent", line) : line, innerWidth));
 		}
 
 		lines.push(`├${"—".repeat(innerWidth + 2)}┤`);
-		lines.push(this.line(this.options.theme.fg("dim", "Tab switch · Esc close"), innerWidth));
+		lines.push(this.line(this.options.theme.fg("dim", "Tab switch · ↑↓ select · d delete · r refresh · Esc close"), innerWidth));
 		lines.push(`└${"—".repeat(innerWidth + 2)}┘`);
 		return lines.map((line) => this.opaqueLine(line, innerWidth + 4));
 	}
 
+	private handleStatsInput(data: string): void {
+		if (this.statsConfirmDelete) {
+			if (data === "y" || matchesKey(data, Key.enter)) {
+				const report = this.options.getStatsReport?.();
+				if (report && this.statsSelectedIndex < report.outliers.length) {
+					const target = report.outliers[this.statsSelectedIndex];
+					this.options.onDelete?.(target.id);
+				}
+				this.statsConfirmDelete = false;
+			} else if (data === "n" || matchesKey(data, Key.escape)) {
+				this.statsConfirmDelete = false;
+			}
+			this.invalidate();
+			return;
+		}
+
+		if (matchesKey(data, Key.up)) {
+			this.statsSelectedIndex = Math.max(0, this.statsSelectedIndex - 1);
+		} else if (matchesKey(data, Key.down)) {
+			this.statsSelectedIndex = Math.min(9, this.statsSelectedIndex + 1);
+		} else if (data === "d") {
+			this.statsConfirmDelete = true;
+		} else if (data === "r") {
+			this.options.onRefreshStats?.();
+		} else if (matchesKey(data, Key.escape)) {
+			this.options.onClose();
+		}
+		this.invalidate();
+	}
+
 	handleInput(data: string): void {
+		if (this.filterMode === "stats") {
+			this.handleStatsInput(data);
+			return;
+		}
+
 		if (this.mode === "detail") {
 			this.handleDetailInput(data);
 			this.invalidate();

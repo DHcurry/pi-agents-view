@@ -10,10 +10,11 @@ import {
 	type ResourceLoader,
 	type SessionInfo,
 } from "@earendil-works/pi-coding-agent";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { applySessionEvent } from "./reducers.js";
 import { summarizeSessionFile } from "./session-summary.js";
 import { SessionMetaStore } from "./session-meta.js";
+import { backupSession } from "./session-stats.js";
 import { appendErrorTranscript, initializePromptTranscript } from "./transcript.js";
 import { buildReport, scanAllSessions, type SessionStat, type SessionStatsReport } from "./session-stats.js";
 import type { ManagedSessionRow, RegistryListener, SessionRowStatus } from "./types.js";
@@ -232,6 +233,27 @@ export class AgentsSessionRegistry {
 	/** flush 元数据到磁盘。 */
 	flushMeta(): void {
 		this.metaStore.flush();
+	}
+
+	/** 删除 session 文件（先备份到 sessions-backup/）。 */
+	deleteSession(id: string): boolean {
+		const row = this.rows.get(id);
+		let filePath = row?.sessionFile;
+		// stats 视图传入的 id 可能是 recent:/path 或 live:/path
+		if (!filePath && (id.startsWith("recent:") || id.startsWith("live:"))) {
+			filePath = id.slice(id.indexOf(":") + 1);
+		}
+		if (!filePath || !existsSync(filePath)) return false;
+		try {
+			backupSession(filePath);
+			unlinkSync(filePath);
+			this.rows.delete(id);
+			this.metaStore.delete(id);
+			this.notify();
+			return true;
+		} catch {
+			return false;
+		}
 	}
 
 	/** 扫描所有 session 文件，返回统计信息。 */

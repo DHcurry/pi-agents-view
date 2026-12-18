@@ -2,7 +2,6 @@ import { existsSync, readdirSync, readFileSync, statSync, mkdirSync, copyFileSyn
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { summarizeSessionFile } from "./session-summary.js";
-import type { SessionSummary } from "./session-summary.js";
 
 function fileSize(filePath: string): number {
 	try {
