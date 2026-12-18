@@ -16,6 +16,7 @@ Inside Pi, run:
 - recent persisted sessions for the current working directory
 - SDK-created background sessions started from the modal prompt
 - live status, assistant preview, and active-tool summary for running sessions
+- enhanced resume info for recent sessions: topic, last-active time, message count, and recent question/answer preview (extracted from the session JSONL by rules — no LLM involved)
 - a detail view for running sessions
 - abort controls for SDK sessions created by this extension
 
@@ -37,6 +38,8 @@ List view:
 - `Enter`: create a background session when the prompt is non-empty; otherwise open/inspect the selected row
 - `→`: inspect a running SDK session, or open an idle/recent session
 - `Esc`: close the modal
+
+Each row shows the session topic, a colored status (`▶ running` / `✓ idle` / `✗ error`), relative last-active time, message count, and the recent answer preview. The current Pi session row refreshes its status while the modal is open.
 
 Detail view:
 

@@ -10,7 +10,10 @@ import {
 	type ResourceLoader,
 	type SessionInfo,
 } from "@earendil-works/pi-coding-agent";
+import { existsSync, readFileSync } from "node:fs";
 import { applySessionEvent } from "./reducers.js";
+import { summarizeSessionFile } from "./session-summary.js";
+import { SessionMetaStore } from "./session-meta.js";
 import { appendErrorTranscript, initializePromptTranscript } from "./transcript.js";
 import type { ManagedSessionRow, RegistryListener, SessionRowStatus } from "./types.js";
 
@@ -26,11 +29,13 @@ export class AgentsSessionRegistry {
 	private readonly listSessions: (cwd: string) => Promise<SessionInfo[]>;
 	private readonly createSession: typeof createAgentSession;
 	private readonly createSessionManager: (cwd: string) => unknown;
+	private readonly metaStore: SessionMetaStore;
 
 	constructor(options: RegistryOptions = {}) {
 		this.listSessions = options.listSessions ?? ((cwd) => SessionManager.list(cwd));
 		this.createSession = options.createSession ?? createAgentSession;
 		this.createSessionManager = options.createSessionManager ?? ((cwd) => SessionManager.create(cwd));
+		this.metaStore = new SessionMetaStore();
 	}
 
 	subscribe(listener: RegistryListener): () => void {
@@ -48,13 +53,16 @@ export class AgentsSessionRegistry {
 
 	refreshCurrent(ctx: Pick<ExtensionContext, "isIdle">): void {
 		const isIdle = ctx.isIdle();
+		const meta = this.metaStore.get("current");
 		this.rows.set("current", {
 			id: "current",
 			source: "current-pi",
-			title: "Current Pi session",
+			title: meta?.customName || "Current Pi session",
 			status: isIdle ? "current" : "running",
 			updatedAt: Date.now(),
 			isStreaming: !isIdle,
+			customName: meta?.customName,
+			pinned: meta?.pinned,
 		});
 		this.notify();
 	}
@@ -74,18 +82,63 @@ export class AgentsSessionRegistry {
 		for (const info of sessions) {
 			if (liveSessionFiles.has(info.path)) continue;
 			const id = `recent:${info.path}`;
+			const summary = summarizeSessionFile(info.path);
+			const model = extractModelFromJsonl(info.path);
+			const meta = this.metaStore.get(id);
 			this.rows.set(id, {
 				id,
 				source: "recent-file",
 				sessionFile: info.path,
-				title: recentTitle(info),
+				title: meta?.customName || summary?.topic || recentTitle(info),
 				promptPreview: info.firstMessage || undefined,
 				status: "recent",
 				updatedAt: info.modified.getTime(),
 				messageCount: info.messageCount,
+				createdAt: summary?.createdAt,
+				model,
+				recentQA: summary?.recentQA,
+				lastQuestion: summary?.lastQuestion,
+				lastAnswer: summary?.lastAnswer,
+				customName: meta?.customName,
+				pinned: meta?.pinned,
 			});
 		}
 
+		this.notify();
+	}
+
+	/** 重命名 session（自定义名称，优先于标题显示）。 */
+	renameSession(id: string, name: string): void {
+		const row = this.rows.get(id);
+		if (!row) return;
+		const trimmed = name.trim();
+		const meta = this.metaStore.get(id) ?? {};
+		if (trimmed) {
+			meta.customName = trimmed;
+			this.metaStore.set(id, meta);
+			row.customName = trimmed;
+			row.title = trimmed;
+		} else {
+			delete meta.customName;
+			this.metaStore.set(id, meta);
+			row.customName = undefined;
+			// title 恢复为自动提取的主题
+			if (row.source === "recent-file" && row.sessionFile) {
+				const summary = summarizeSessionFile(row.sessionFile);
+				row.title = summary?.topic || "Recent session";
+			}
+		}
+		this.notify();
+	}
+
+	/** 置顶/取消置顶。 */
+	pinSession(id: string, pinned: boolean): void {
+		const row = this.rows.get(id);
+		if (!row) return;
+		const meta = this.metaStore.get(id) ?? {};
+		meta.pinned = pinned;
+		this.metaStore.set(id, meta);
+		row.pinned = pinned;
 		this.notify();
 	}
 
@@ -137,6 +190,7 @@ export class AgentsSessionRegistry {
 		})) as CreateAgentSessionResult;
 		const { session } = result;
 		const now = Date.now();
+		const modelName = ctx.model?.id || "Unknown";
 		const row: ManagedSessionRow = {
 			id: session.sessionId,
 			source: "sdk-live",
@@ -148,6 +202,7 @@ export class AgentsSessionRegistry {
 			isStreaming: session.isStreaming,
 			transcript: initializePromptTranscript(prompt, now),
 			transcriptVersion: 1,
+			model: modelName,
 		};
 		const unsubscribe = session.subscribe((event) => {
 			applySessionEvent(row, event);
@@ -171,6 +226,11 @@ export class AgentsSessionRegistry {
 			row.updatedAt = Date.now();
 			this.notify();
 		});
+	}
+
+	/** flush 元数据到磁盘。 */
+	flushMeta(): void {
+		this.metaStore.flush();
 	}
 
 	private notify(): void {
@@ -206,6 +266,7 @@ function compareRows(left: ManagedSessionRow, right: ManagedSessionRow): number 
 }
 
 function rowGroup(row: ManagedSessionRow): number {
+	if (row.pinned) return -1;
 	if (row.source === "current-pi") return 0;
 	if (row.source === "sdk-live" && (row.status === "running" || row.isStreaming)) return 1;
 	if (row.source === "sdk-live" && isWaitingStatus(row.status)) return 2;
@@ -220,4 +281,25 @@ function isWaitingStatus(status: SessionRowStatus): boolean {
 
 function isDoneStatus(status: SessionRowStatus): boolean {
 	return status === "error" || status === "aborted" || status === "complete";
+}
+
+/** 从 session JSONL 提取 model 名（读 header 行即可）。 */
+function extractModelFromJsonl(file: string): string | undefined {
+	if (!existsSync(file)) return undefined;
+	try {
+		const raw = readFileSync(file, "utf-8").split("\n");
+		for (const line of raw.slice(0, 20)) {
+			if (!line.trim()) continue;
+			try {
+				const entry = JSON.parse(line);
+				if (entry.type === "session" && entry.model) return String(entry.model);
+				if (entry.type === "model_change" && entry.model) return String(entry.model);
+			} catch {
+				continue;
+			}
+		}
+	} catch {
+		/* ignore */
+	}
+	return undefined;
 }

@@ -93,6 +93,14 @@ async function openAgentsView(
 	});
 
 	widgetBinding?.setModalOpen(true);
+	// modal 打开期间定时刷新 current 行状态（主会话开始/结束运行都会反映到列表）
+	const currentRefresh = setInterval(() => {
+		try {
+			registry.refreshCurrent(ctx);
+		} catch {
+			/* ctx 在关闭竞态下可能已失效 */
+		}
+	}, 2000);
 	try {
 		await ctx.ui.custom<void>(
 		(tui, theme, _keybindings, done) => {
@@ -135,7 +143,16 @@ async function openAgentsView(
 						ctx.ui.notify(`Failed to abort session: ${error instanceof Error ? error.message : String(error)}`, "warning");
 					});
 				},
-				onClose: close,
+				onRename: (rowId, name) => {
+					registry.renameSession(rowId, name);
+				},
+				onPin: (rowId, pinned) => {
+					registry.pinSession(rowId, pinned);
+				},
+				onClose: () => {
+					close();
+					registry.flushMeta();
+				},
 				onInvalidate: requestRender,
 				maxHeightLines,
 			});
@@ -154,6 +171,7 @@ async function openAgentsView(
 		},
 		);
 	} finally {
+		clearInterval(currentRefresh);
 		widgetBinding?.setModalOpen(false);
 	}
 }
@@ -193,6 +211,7 @@ export default function agentsViewExtension(pi: ExtensionAPI): void {
 	pi.on("session_shutdown", async (_event, ctx) => {
 		widgetBinding?.unsubscribe();
 		widgetBinding = undefined;
+		registry.flushMeta();
 		registry.disposeAll();
 		if (ctx.hasUI) {
 			ctx.ui.setStatus(AGENTS_VIEW_STATUS_ID, undefined);

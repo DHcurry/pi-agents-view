@@ -8,7 +8,9 @@ import {
 	type Component,
 	type Focusable,
 } from "@earendil-works/pi-tui";
-import type { ManagedSessionRow, TranscriptEntry } from "./types.js";
+import { classifyRows, timeLabel } from "./session-classify.js";
+import { relativeTime } from "./session-summary.js";
+import type { ManagedSessionRow, SessionFilterMode, SessionGroup, TranscriptEntry } from "./types.js";
 
 type AgentsModalBg = "customMessageBg" | "selectedBg";
 
@@ -26,10 +28,20 @@ interface AgentsModalOptions {
 	onAbort: (rowId: string) => void;
 	onClose: () => void;
 	onInvalidate?: () => void;
+	onRename?: (rowId: string, name: string) => void;
+	onPin?: (rowId: string, pinned: boolean) => void;
 	maxVisibleRows?: number | (() => number);
 	maxPromptLines?: number | (() => number);
 	maxHeightLines?: number | (() => number);
 }
+
+const FILTER_MODES: SessionFilterMode[] = ["runtime", "model", "time", "pin"];
+const FILTER_LABELS: Record<SessionFilterMode, string> = {
+	runtime: "Runtime",
+	model: "Model",
+	time: "Time",
+	pin: "Pinned",
+};
 
 export class AgentsModalComponent implements Component, Focusable {
 	focused = false;
@@ -41,58 +53,169 @@ export class AgentsModalComponent implements Component, Focusable {
 	private detailFollow = true;
 	private lastDetailLineCount = 0;
 	private lastDetailViewportHeight = 1;
+	private filterMode: SessionFilterMode = "runtime";
+	private renameInput = "";
+	private renamingRowId: string | undefined;
 
 	constructor(private readonly options: AgentsModalOptions) {}
 
 	render(width: number): string[] {
 		const innerWidth = Math.max(20, width - 4);
 		const rows = this.rows();
-		this.clampSelection(rows.length);
-		if (this.mode === "detail") return this.renderDetail(innerWidth);
-		const wrappedPromptLines = this.promptInputLines(innerWidth, this.maxPromptLines());
-		const layout = this.listLayout(rows.length, wrappedPromptLines.length);
-		const promptLines = wrappedPromptLines.slice(-layout.promptLines);
 
-		const running = rows.filter((row) => row.status === "running" || row.isStreaming).length;
-		const waiting = rows.filter((row) => row.status === "waiting" || row.status === "queued").length;
-		const recent = rows.filter((row) => row.source === "recent-file").length;
-		const lines = [
+		if (this.mode === "detail") return this.renderDetail(innerWidth);
+
+		if (this.renamingRowId) return this.renderRename(innerWidth);
+
+		const wrappedPromptLines = this.promptInputLines(innerWidth, this.maxPromptLines());
+		const groups = classifyRows(rows, this.filterMode);
+		const flattened = flattenGroups(groups);
+		const layout = this.listLayout(flattened.length, wrappedPromptLines.length);
+		const visibleStart = Math.max(0, this.selectedIndex - layout.listLines + 1);
+		const visibleRows = flattened.slice(visibleStart, visibleStart + layout.listLines);
+
+		const running = rows.filter((r) => r.status === "running" || r.isStreaming).length;
+		const waiting = rows.filter((r) => r.status === "waiting" || r.status === "queued").length;
+		const recent = rows.filter((r) => r.source === "recent-file").length;
+		const pinned = rows.filter((r) => r.pinned).length;
+
+		const lines: string[] = [
 			`┌ ${this.options.theme.fg("accent", "Agents")} ${"─".repeat(Math.max(0, innerWidth - 8))}┐`,
-			this.line(`${running} running · ${waiting} waiting · ${recent} recent`, innerWidth),
+			this.line(this.buildHeader(running, waiting, recent, pinned), innerWidth),
+			this.line(this.buildFilterBar(innerWidth), innerWidth),
 			`├${"─".repeat(innerWidth + 2)}┤`,
 		];
 
-		if (rows.length === 0) {
+		if (flattened.length === 0) {
 			lines.push(this.line(this.options.theme.fg("dim", "No sessions yet."), innerWidth));
 		} else {
-			const firstVisibleRow = this.firstVisibleRow(rows.length, layout.listLines);
-			const visibleRows = this.visibleRows(rows, layout.listLines);
-			for (const [offset, row] of visibleRows.entries()) {
-				const index = offset + firstVisibleRow;
-				const selected = index === this.selectedIndex;
-				const marker = selected ? ">" : " ";
-				const icon = row.source === "current-pi" ? "◆" : row.source === "recent-file" ? "○" : "●";
-				const detail = row.activeTool ? `tool: ${row.activeTool}` : row.assistantPreview || row.promptPreview || "";
-				const text = `${marker} ${icon} ${row.title}  ${row.status}${detail ? `  ${detail}` : ""}`;
-				lines.push(this.line(selected ? this.options.theme.fg("accent", text) : text, innerWidth));
-			}
-			for (let index = visibleRows.length; index < layout.listLines; index++) lines.push(this.line("", innerWidth));
-		}
+			let rowIdx = 0;
+			let currentGroupIdx = 0;
+			for (let gi = 0; gi < groups.length; gi++) {
+				const group = groups[gi];
+				const groupEndIdx = rowIdx + group.rows.length;
 
-		if (rows.length === 0 && layout.listLines > 1) {
-			for (let index = 1; index < layout.listLines; index++) lines.push(this.line("", innerWidth));
+				if (rowIdx >= visibleStart + layout.listLines && rowIdx >= groupEndIdx) continue;
+
+				const groupVisibleStart = Math.max(visibleStart, rowIdx);
+				const groupVisibleEnd = Math.min(visibleStart + layout.listLines, groupEndIdx);
+
+				if (groupVisibleStart < groupVisibleEnd || rowIdx === visibleStart) {
+					const isCurrentGroup = gi === currentGroupIdx;
+					const headerStyle = isCurrentGroup
+						? this.options.theme.fg("accent", this.options.theme.bold(group.label))
+						: this.options.theme.fg("dim", this.options.theme.bold(group.label));
+					lines.push(this.line(headerStyle, innerWidth));
+				}
+
+				for (let ri = groupVisibleStart; ri < groupVisibleEnd; ri++) {
+					const row = flattened[ri];
+					const globalIdx = ri;
+					const selected = globalIdx === this.selectedIndex;
+					const marker = selected ? ">" : " ";
+					const icon = row.source === "current-pi" ? "◆" : row.source === "recent-file" ? "○" : row.status === "running" || row.isStreaming ? "●" : "○";
+					const statusSpan = statusSpanFor(row, this.options.theme);
+					const pinMark = row.pinned ? this.options.theme.fg("accent", "📌") : "  ";
+					const displayTitle = row.customName || row.title;
+					const modelTag = row.model ? ` ${this.options.theme.fg("dim", `[${row.model}]`)}` : "";
+					const timeTag = row.source !== "current-pi" ? ` ${this.options.theme.fg("dim", timeLabel(row))}` : "";
+					const msgTag = row.messageCount ? ` ${this.options.theme.fg("dim", `${row.messageCount} msgs`)}` : "";
+
+					const line1 = `${marker} ${pinMark}${icon} ${displayTitle}${modelTag}${statusSpan}`;
+					const detail = row.activeTool
+						? `tool: ${row.activeTool}`
+						: (row.lastAnswer || row.assistantPreview || row.promptPreview || "").trim();
+					const line2 = detail ? this.indentLine(detail, innerWidth) : "";
+
+					if (selected) {
+						lines.push(this.line(this.options.theme.fg("accent", line1), innerWidth));
+						if (line2) lines.push(this.line(this.options.theme.fg("accent", line2), innerWidth));
+					} else {
+						lines.push(this.line(line1, innerWidth));
+						if (line2) lines.push(this.line(line2, innerWidth));
+					}
+
+					if (globalIdx === flattened.length - 1 && groupVisibleEnd === groupEndIdx) {
+						// nothing
+					}
+				}
+
+				rowIdx = groupEndIdx;
+				currentGroupIdx = gi;
+			}
+
+			// pad remaining lines
+			const usedLines = lines.length - 4; // subtract header + separator
+			const needed = layout.listLines;
+			for (let i = usedLines + (groups.length); i < needed + groups.length; i++) {
+				lines.push(this.line("", innerWidth));
+			}
 		}
 
 		lines.push(`├${"─".repeat(innerWidth + 2)}┤`);
-		for (const promptLine of promptLines) lines.push(this.line(promptLine, innerWidth));
-		lines.push(this.line(this.options.theme.fg("dim", "↑↓ select · Enter create/open · → open · Esc close"), innerWidth));
+		for (const promptLine of wrappedPromptLines) lines.push(this.line(promptLine, innerWidth));
+		lines.push(this.line(this.options.theme.fg("dim", "↑↓ select · Enter create/open · → open · Tab filter · r rename · p pin · a abort · Esc close"), innerWidth));
 		lines.push(`└${"─".repeat(innerWidth + 2)}┘`);
 		return lines.map((line) => this.opaqueLine(line, width));
+	}
+
+	private buildHeader(running: number, waiting: number, recent: number, pinned: number): string {
+		const parts: string[] = [];
+		if (running > 0) parts.push(`${this.options.theme.fg("warning", `${running} running`)}`);
+		if (waiting > 0) parts.push(`${this.options.theme.fg("dim", `${waiting} waiting`)}`);
+		if (recent > 0) parts.push(`${this.options.theme.fg("dim", `${recent} recent`)}`);
+		if (pinned > 0) parts.push(`${this.options.theme.fg("accent", `${pinned} pinned`)}`);
+		if (parts.length === 0) return "";
+		return parts.join(" · ");
+	}
+
+	private buildFilterBar(innerWidth: number): string {
+		const tabs: string[] = [];
+		for (const mode of FILTER_MODES) {
+			const active = mode === this.filterMode;
+			const label = FILTER_LABELS[mode];
+			const styled = active
+				? this.options.theme.fg("accent", `[${label}]`)
+				: this.options.theme.fg("dim", ` ${label} `);
+			tabs.push(styled);
+		}
+		let bar = tabs.join(" · ");
+		bar += this.options.theme.fg("dim", " Tab switch");
+		return truncateToWidth(bar, innerWidth, "", true);
+	}
+
+	private renderRename(innerWidth: number): string[] {
+		const row = this.rows().find((r) => r.id === this.renamingRowId);
+		if (!row) {
+			this.renamingRowId = undefined;
+			this.renameInput = "";
+			return this.render(innerWidth + 4);
+		}
+		const current = row.customName || "";
+		const lines: string[] = [
+			`┌ ${this.options.theme.fg("accent", "Rename session")} ${"─".repeat(Math.max(0, innerWidth - 20))}┐`,
+			this.line(this.options.theme.fg("dim", `ID: ${row.id.slice(0, 40)}`), innerWidth),
+			this.line("", innerWidth),
+		];
+		const label = "Name: ";
+		const input = this.renameInput + (this.focused ? CURSOR_MARKER : "");
+		const inputLine = `${label}${input}`;
+		lines.push(this.line(inputLine, innerWidth));
+		lines.push(`├${"─".repeat(innerWidth + 2)}┤`);
+		lines.push(this.line(this.options.theme.fg("dim", "Enter save · Esc cancel · clear to unpin name"), innerWidth));
+		lines.push(`└${"─".repeat(innerWidth + 2)}┘`);
+		return lines.map((line) => this.opaqueLine(line, innerWidth + 4));
 	}
 
 	handleInput(data: string): void {
 		if (this.mode === "detail") {
 			this.handleDetailInput(data);
+			this.invalidate();
+			return;
+		}
+
+		if (this.renamingRowId) {
+			this.handleRenameInput(data);
 			this.invalidate();
 			return;
 		}
@@ -116,6 +239,21 @@ export class AgentsModalComponent implements Component, Focusable {
 			}
 		} else if (matchesKey(data, Key.right)) {
 			this.openSelected(rows);
+		} else if (matchesKey(data, "tab")) {
+			const idx = FILTER_MODES.indexOf(this.filterMode);
+			this.filterMode = FILTER_MODES[(idx + 1) % FILTER_MODES.length];
+			this.selectedIndex = 0;
+		} else if (data === "r") {
+			const row = this.flattenedRow(this.selectedIndex);
+			if (row) {
+				this.renamingRowId = row.id;
+				this.renameInput = row.customName || "";
+			}
+		} else if (data === "p") {
+			const row = this.flattenedRow(this.selectedIndex);
+			if (row) {
+				this.options.onPin?.(row.id, !row.pinned);
+			}
 		} else {
 			const printable = printableInput(data);
 			if (printable) this.prompt += printable;
@@ -124,12 +262,26 @@ export class AgentsModalComponent implements Component, Focusable {
 		this.invalidate();
 	}
 
-	invalidate(): void {
-		this.options.onInvalidate?.();
+	private handleRenameInput(data: string): void {
+		if (matchesKey(data, Key.escape)) {
+			this.renamingRowId = undefined;
+			this.renameInput = "";
+		} else if (matchesKey(data, Key.enter)) {
+			if (this.renamingRowId) {
+				this.options.onRename?.(this.renamingRowId, this.renameInput);
+			}
+			this.renamingRowId = undefined;
+			this.renameInput = "";
+		} else if (matchesKey(data, Key.backspace)) {
+			this.renameInput = Array.from(this.renameInput).slice(0, -1).join("");
+		} else {
+			const printable = printableInput(data);
+			if (printable) this.renameInput += printable;
+		}
 	}
 
 	private openSelected(rows: ManagedSessionRow[]): void {
-		const row = rows[this.selectedIndex];
+		const row = this.flattenedRow(this.selectedIndex);
 		if (!row) return;
 		if (isRunningSdkRow(row)) {
 			this.mode = "detail";
@@ -160,6 +312,8 @@ export class AgentsModalComponent implements Component, Focusable {
 			this.options.onAbort(row.id);
 		} else if (data === "o" && row && !isRunningSdkRow(row)) {
 			this.options.onOpen(row.id);
+		} else if (data === "p" && row) {
+			this.options.onPin?.(row.id, !row.pinned);
 		}
 	}
 
@@ -172,12 +326,19 @@ export class AgentsModalComponent implements Component, Focusable {
 		}
 
 		const frameWidth = innerWidth + 4;
-		const title = truncateToWidth(row.title, Math.max(1, innerWidth - 1), "…", true);
+		const title = row.customName || row.title;
+		const titleDisplay = truncateToWidth(title, Math.max(1, innerWidth - 1), "…", true);
 		const maxHeight = this.maxHeightLines();
 		const lines = [
-			`┌ ${this.options.theme.fg("accent", title)} ${"─".repeat(Math.max(0, innerWidth - visibleCellCount(title) - 2))}┐`,
+			`┌ ${this.options.theme.fg("accent", titleDisplay)} ${"─".repeat(Math.max(0, innerWidth - visibleCellCount(titleDisplay) - 2))}┐`,
 			this.line(row.activeTool ? `${row.status} · tool: ${row.activeTool}` : row.status, innerWidth),
 		];
+		if (row.model) {
+			lines.push(this.line(this.options.theme.fg("dim", `Model: ${row.model}`), innerWidth));
+		}
+		if (row.createdAt) {
+			lines.push(this.line(this.options.theme.fg("dim", `Created: ${new Date(row.createdAt).toLocaleString()}`), innerWidth));
+		}
 		lines.push(`├${"─".repeat(innerWidth + 2)}┤`);
 		const viewportHeight = maxHeight ? Math.max(1, maxHeight - lines.length - 3) : 6;
 		const transcriptLines = this.transcriptLines(row, innerWidth);
@@ -287,6 +448,13 @@ export class AgentsModalComponent implements Component, Focusable {
 		return this.options.getRows();
 	}
 
+	/** 获取当前 filter mode 下的扁平化行（用于选中索引定位）。 */
+	private flattenedRow(index: number): ManagedSessionRow | undefined {
+		const groups = classifyRows(this.rows(), this.filterMode);
+		const flattened = flattenGroups(groups);
+		return flattened[index];
+	}
+
 	private clampSelection(rowCount: number): void {
 		this.selectedIndex = Math.min(Math.max(0, this.selectedIndex), Math.max(0, rowCount - 1));
 	}
@@ -305,15 +473,6 @@ export class AgentsModalComponent implements Component, Focusable {
 		const promptLines = Math.max(1, Math.min(wrappedPromptLineCount, maxHeight - 6 - minimumListLines));
 		const listLines = Math.max(minimumListLines, Math.min(configuredRows, maxHeight - 6 - promptLines));
 		return { listLines, promptLines };
-	}
-
-	private firstVisibleRow(rowCount: number, maxVisible: number): number {
-		return Math.min(Math.max(0, this.selectedIndex - maxVisible + 1), Math.max(0, rowCount - maxVisible));
-	}
-
-	private visibleRows(rows: ManagedSessionRow[], maxVisible: number): ManagedSessionRow[] {
-		const start = this.firstVisibleRow(rows.length, maxVisible);
-		return rows.slice(start, start + maxVisible);
 	}
 
 	private promptInputLines(width: number, maxLines = this.maxPromptLines()): string[] {
@@ -363,6 +522,12 @@ export class AgentsModalComponent implements Component, Focusable {
 		return this.padLine(`│ ${this.padLine(text, width)} │`, width + 4);
 	}
 
+	private indentLine(content: string, width: number): string {
+		const singleLineContent = content.replace(/[\r\n\t]+/g, " ");
+		const text = truncateToWidth(singleLineContent, width - 4, "…", true);
+		return this.padLine(`│     ${this.padLine(text, width - 4)} │`, width + 4);
+	}
+
 	private opaqueLine(line: string, width: number): string {
 		const padded = this.padLine(line, width);
 		const bg = this.backgroundParts();
@@ -383,6 +548,15 @@ export class AgentsModalComponent implements Component, Focusable {
 	private padLine(line: string, width: number, pad = " "): string {
 		return `${line}${pad.repeat(Math.max(0, width - visibleWidth(line)))}`;
 	}
+
+	invalidate(): void {
+		this.options.onInvalidate?.();
+	}
+}
+
+/** 将 SessionGroup[] 展平为 ManagedSessionRow[]。 */
+function flattenGroups(groups: SessionGroup[]): ManagedSessionRow[] {
+	return groups.flatMap((g) => g.rows);
 }
 
 function printableInput(data: string): string | undefined {
@@ -402,6 +576,17 @@ function isEndKey(data: string): boolean {
 
 function isRunningSdkRow(row: ManagedSessionRow): boolean {
 	return row.source === "sdk-live" && (row.isStreaming === true || row.status === "running" || row.status === "queued" || row.status === "aborting");
+}
+
+/** 状态着色标签：running▶黄 / idle✓绿 / error✗红 / 其他暗色。 */
+function statusSpanFor(row: ManagedSessionRow, theme: AgentsModalTheme): string {
+	const label = (text: string, color: string) => theme.fg(color, text);
+	if (row.source === "current-pi") return row.isStreaming ? label("  ▶ running", "warning") : label("  ◆ current", "dim");
+	if (row.status === "running" || row.status === "waiting" || row.status === "queued") return label("  ▶ running", "warning");
+	if (row.status === "error") return label("  ✗ error", "error");
+	if (row.status === "aborted" || row.status === "aborting") return label("  ⊘ aborted", "dim");
+	if (row.status === "complete") return label("  ✓ idle", "success");
+	return label("  ○ idle", "dim"); // recent-file
 }
 
 function visibleCellCount(text: string): number {
