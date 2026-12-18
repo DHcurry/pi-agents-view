@@ -154,7 +154,7 @@ export class AgentsModalComponent implements Component, Focusable {
 
 		lines.push(`├${"─".repeat(innerWidth + 2)}┤`);
 		for (const promptLine of wrappedPromptLines) lines.push(this.line(promptLine, innerWidth));
-		lines.push(this.line(this.options.theme.fg("dim", "↑↓ select · Enter create/open · → open · Tab filter · r rename · p pin · a abort · Esc close"), innerWidth));
+		lines.push(this.line(this.options.theme.fg("dim", "Tab 分类 · r 重命名 · p 置顶 · ↑↓ 选择 · Enter 创建/打开 · → 详情 · Esc 关闭"), innerWidth));
 		lines.push(`└${"─".repeat(innerWidth + 2)}┘`);
 		return lines.map((line) => this.opaqueLine(line, width));
 	}
@@ -353,7 +353,7 @@ export class AgentsModalComponent implements Component, Focusable {
 		lines.push(`├${"─".repeat(innerWidth + 2)}┤`);
 		const range = transcriptLines.length > 0 ? ` · ${viewport.start + 1}-${viewport.end}/${transcriptLines.length}` : "";
 		const scrollHelp = this.detailFollow ? "↑ scroll" : "↑↓ scroll · End follow latest";
-		lines.push(this.line(this.options.theme.fg("dim", `${scrollHelp}${range} · a abort · o open when idle · ← back · Esc close`), innerWidth));
+		lines.push(this.line(this.options.theme.fg("dim", `${scrollHelp}${range} · a abort · o open · p pin · ← back · Esc close`), innerWidth));
 		lines.push(`└${"─".repeat(innerWidth + 2)}┘`);
 		return lines.map((line) => this.opaqueLine(line, frameWidth));
 	}
