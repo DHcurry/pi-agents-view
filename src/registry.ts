@@ -283,17 +283,19 @@ function isDoneStatus(status: SessionRowStatus): boolean {
 	return status === "error" || status === "aborted" || status === "complete";
 }
 
-/** 从 session JSONL 提取 model 名（读 header 行即可）。 */
+/** 从 session JSONL 提取 model 名（读 model_change 或 assistant message）。 */
 function extractModelFromJsonl(file: string): string | undefined {
 	if (!existsSync(file)) return undefined;
 	try {
 		const raw = readFileSync(file, "utf-8").split("\n");
-		for (const line of raw.slice(0, 20)) {
+		for (const line of raw.slice(0, 50)) {
 			if (!line.trim()) continue;
 			try {
 				const entry = JSON.parse(line);
-				if (entry.type === "session" && entry.model) return String(entry.model);
-				if (entry.type === "model_change" && entry.model) return String(entry.model);
+				if (entry.type === "model_change" && entry.modelId) return String(entry.modelId);
+				if (entry.type === "message" && entry.message?.role === "assistant" && entry.message.model) {
+					return String(entry.message.model);
+				}
 			} catch {
 				continue;
 			}
