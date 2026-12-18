@@ -1,6 +1,6 @@
 {
   "name": "pi-agents-view",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Pi extension that opens an agents view with pi --agents or /agents.",
   "type": "module",
   "keywords": [
